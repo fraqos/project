@@ -377,18 +377,20 @@ jobs:
           test "$(sha256sum gradle/wrapper/gradle-wrapper.jar | awk '{print $1}')" = "$EXPECTED_WRAPPER_JAR_SHA256"
           ./gradlew --no-daemon --version
 
-      - name: Report Kotlin plugin resolution configuration
+      - name: Report Kotlin plugin and AAPT2 resolution configuration
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
           set -euo pipefail
-          echo '--- settings.gradle.kts: pluginManagement ---'
-          sed -n '1,32p' settings.gradle.kts
+          echo '--- settings.gradle.kts: pluginManagement and dependency repositories ---'
+          sed -n '1,52p' settings.gradle.kts
           echo '--- root build.gradle.kts: plugin versions ---'
           grep -nE 'com\.android\.application|org\.jetbrains\.kotlin' build.gradle.kts
           grep -Fq 'gradlePluginPortal()' settings.gradle.kts
           grep -Fq 'org.jetbrains.kotlin:kotlin-gradle-plugin:${requested.version}' settings.gradle.kts
           grep -Fq 'id("org.jetbrains.kotlin.android") version "2.4.21"' build.gradle.kts
+          grep -Fq 'includeGroup("com.android.tools.build")' settings.gradle.kts
+          echo 'Confirmed Google Maven content filter includes com.android.tools.build (AAPT2).'
 
       - name: Validate Gradle project configuration
         working-directory: ${{ steps.project.outputs.dir }}
@@ -399,6 +401,16 @@ jobs:
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: ./gradlew --no-daemon --stacktrace :app:checkDebugAarMetadata
+
+      - name: Compile Android navigation resources with AAPT2 diagnostics
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # AGP resolves its AAPT2 compiler from Google Maven while this task compiles
+          # navigation XML resources. Run it alone so tool-artifact failures are clear.
+          ./gradlew --no-daemon --console=plain --stacktrace --info \
+            :app:compileDebugNavigationResources
 
       - name: Verify required AndroidX dependencies on app compile classpath
         working-directory: ${{ steps.project.outputs.dir }}
