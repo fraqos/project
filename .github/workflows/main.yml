@@ -377,10 +377,23 @@ jobs:
           test "$(sha256sum gradle/wrapper/gradle-wrapper.jar | awk '{print $1}')" = "$EXPECTED_WRAPPER_JAR_SHA256"
           ./gradlew --no-daemon --version
 
+      - name: Report Kotlin plugin resolution configuration
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '--- settings.gradle.kts: pluginManagement ---'
+          sed -n '1,32p' settings.gradle.kts
+          echo '--- root build.gradle.kts: plugin versions ---'
+          grep -nE 'com\.android\.application|org\.jetbrains\.kotlin' build.gradle.kts
+          grep -Fq 'gradlePluginPortal()' settings.gradle.kts
+          grep -Fq 'org.jetbrains.kotlin:kotlin-gradle-plugin:${requested.version}' settings.gradle.kts
+          grep -Fq 'id("org.jetbrains.kotlin.android") version "2.4.21"' build.gradle.kts
+
       - name: Validate Gradle project configuration
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
-        run: ./gradlew --no-daemon --stacktrace help
+        run: ./gradlew --no-daemon --console=plain --stacktrace --info help
 
       - name: Verify Android AAR metadata compatibility
         working-directory: ${{ steps.project.outputs.dir }}
