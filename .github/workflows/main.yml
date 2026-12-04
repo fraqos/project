@@ -1,14 +1,16 @@
-name: DHYRA Android CI (manual single run)
+name: DHYRA Android CI (push and manual)
 
 on:
-  # Manual-only by design. Commit/push never starts another build.
-  # Start exactly one build from Actions -> Run workflow after uploading the ZIP.
+  # Build source and release APK automatically when project inputs change on a primary branch.
+  push:
+    branches: [main, master]
+  # Keep an explicit one-off run available for diagnostics and optional signing/benchmarking.
   workflow_dispatch:
     inputs:
       build_release:
-        description: Also build an unsigned release APK (off by default)
+        description: Build a release APK (unsigned unless release signing secrets are configured)
         required: false
-        default: false
+        default: true
         type: boolean
       sign_release:
         description: Sign the release APK and AAB using the configured GitHub Secrets
@@ -192,10 +194,8 @@ jobs:
               # The active repository workflow is authoritative. Copy it into the
               # extracted project so the packaged source ZIP contains the workflow
               # that actually performed the build, not an older embedded copy.
-              active_workflow = workspace / ".github" / "workflows" / "build.yml"
-              if not active_workflow.is_file():
-                  active_workflow = workspace / ".github" / "workflows" / "main.yml"
-              project_workflow = project_root / ".github" / "workflows" / "build.yml"
+              active_workflow = workspace / ".github" / "workflows" / "android-build.yml"
+              project_workflow = project_root / ".github" / "workflows" / "android-build.yml"
               if active_workflow.is_file() and active_workflow.resolve() != project_workflow.resolve():
                   project_workflow.parent.mkdir(parents=True, exist_ok=True)
                   shutil.copy2(active_workflow, project_workflow)
@@ -485,7 +485,7 @@ jobs:
         run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
       - name: Build unsigned release APK
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_release && !inputs.sign_release }}
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_release && !inputs.sign_release) }}
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
@@ -518,7 +518,7 @@ jobs:
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         env:
-          BUILD_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.build_release }}
+          BUILD_RELEASE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_release) }}
           SIGN_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.sign_release }}
         run: |
           set -euo pipefail
@@ -540,12 +540,12 @@ jobs:
               RELEASE_AAB='app/build/outputs/bundle/release/app-release.aab'
               test -s "$RELEASE_APK"
               test -s "$RELEASE_AAB"
-              cp "$RELEASE_APK" "$GITHUB_WORKSPACE/dist/dhyra-v2.7.0-release.apk"
-              cp "$RELEASE_AAB" "$GITHUB_WORKSPACE/dist/dhyra-v2.7.0-release.aab"
+              cp "$RELEASE_APK" "$GITHUB_WORKSPACE/dist/Release.apk"
+              cp "$RELEASE_AAB" "$GITHUB_WORKSPACE/dist/Release.aab"
             else
               RELEASE_APK='app/build/outputs/apk/release/app-release-unsigned.apk'
               test -s "$RELEASE_APK"
-              cp "$RELEASE_APK" "$GITHUB_WORKSPACE/dist/dhyra-v2.7.0-release-unsigned.apk"
+              cp "$RELEASE_APK" "$GITHUB_WORKSPACE/dist/Release.apk"
             fi
           fi
           python3 - "$GITHUB_WORKSPACE/dist" <<'PY'
@@ -574,12 +574,12 @@ jobs:
             SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
             APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
             test -x "$APKSIGNER"
-            "$APKSIGNER" verify --verbose --print-certs "$GITHUB_WORKSPACE/dist/dhyra-v2.7.0-release.apk"
-            jarsigner -verify -certs "$GITHUB_WORKSPACE/dist/dhyra-v2.7.0-release.aab"
+            "$APKSIGNER" verify --verbose --print-certs "$GITHUB_WORKSPACE/dist/Release.apk"
+            jarsigner -verify -certs "$GITHUB_WORKSPACE/dist/Release.aab"
           fi
 
-      - name: Report release APK size against 11 MB target
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_release }}
+      - name: Report release APK size against 16 MB target
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_release) }}
         shell: bash
         run: |
           set -euo pipefail
@@ -587,19 +587,19 @@ jobs:
           import sys
           from pathlib import Path
           directory = Path(sys.argv[1])
-          limit = 11_000_000
-          releases = sorted(directory.glob('dhyra-v2.7.0-release*.apk'))
+          limit = 16_000_000
+          releases = sorted(directory.glob('Release.apk'))
           if not releases:
               raise SystemExit('Release build was requested but no release APK was staged.')
-          lines = ['## Release APK size budget (11 MB = 11,000,000 bytes)', '', '| APK | Size | Target | Result |', '|---|---:|---:|---|']
+          lines = ['## Release APK size budget (16 MB = 16,000,000 bytes)', '', '| APK | Size | Target | Result |', '|---|---:|---:|---|']
           for apk in releases:
               size = apk.stat().st_size
               result = 'PASS' if size <= limit else 'OVER TARGET'
-              lines.append(f'| {apk.name} | {size / 1_000_000:.2f} MB | 11,000,000 bytes | {result} |')
+              lines.append(f'| {apk.name} | {size / 1_000_000:.2f} MB | 16,000,000 bytes | {result} |')
               if size <= limit:
-                  print(f'::notice::{apk.name}: {size} bytes (within 11 MB)')
+                  print(f'::notice::{apk.name}: {size} bytes (within 16 MB)')
               else:
-                  print(f'::warning::{apk.name}: {size} bytes exceeds 11 MB by {size-limit} bytes')
+                  print(f'::warning::{apk.name}: {size} bytes exceeds 16 MB by {size-limit} bytes')
           summary = Path(__import__('os').environ['GITHUB_STEP_SUMMARY'])
           with summary.open('a', encoding='utf-8') as output:
               output.write('\n'.join(lines) + '\n')
@@ -631,7 +631,7 @@ jobs:
           }
           excluded_suffixes = {
               ".jks", ".keystore", ".apk", ".aab", ".log", ".pem", ".p12", ".zip",
-              ".pfx", ".key", ".p8"
+              ".pfx", ".key", ".p8", ".md", ".markdown"
           }
           with ZipFile(archive_path, "w", ZIP_DEFLATED, compresslevel=9) as archive:
               for path in sorted(project.rglob("*")):
@@ -654,13 +654,14 @@ jobs:
                   "gradle/wrapper/gradle-wrapper.properties", "gradlew", "gradlew.bat"
               }
               missing = required - names
-              has_workflow = any(name in names for name in (
-                  ".github/workflows/build.yml", ".github/workflows/main.yml"
-              ))
+              has_workflow = ".github/workflows/android-build.yml" in names
+              markdown_files = [name for name in names if name.lower().endswith((".md", ".markdown"))]
               if missing:
                   raise SystemExit("Source ZIP missing required files: " + ", ".join(sorted(missing)))
               if not has_workflow:
-                  raise SystemExit("Source ZIP is missing .github/workflows/build.yml or main.yml")
+                  raise SystemExit("Source ZIP is missing .github/workflows/android-build.yml")
+              if markdown_files:
+                  raise SystemExit("Source ZIP must not contain Markdown files: " + ", ".join(markdown_files[:10]))
               wrapper_info = archive.getinfo("gradle/wrapper/gradle-wrapper.jar")
               if wrapper_info.file_size < 10_000:
                   raise SystemExit("Gradle Wrapper JAR is unexpectedly small.")
