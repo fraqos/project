@@ -240,6 +240,104 @@ jobs:
           print(f"App module: {project_root / 'app'}")
           PY
 
+      - name: Preflight Android resources (AAPT2 enum values, duplicates, references)
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # AAPT2 compares XML enum values case-sensitively: android:fillType accepts only
+          # nonZero or evenOdd, so "evenodd" would fail minutes later in :app:processDebugResources.
+          # Letter-case mistakes are corrected in the extracted CI copy (reported as warnings);
+          # malformed XML and duplicate resources fail here because AAPT2 would reject them anyway.
+          python3 <<'PY'
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          root = Path.cwd()
+          enums = {
+              "fillType": ("nonZero", "evenOdd"),
+              "strokeLineCap": ("butt", "round", "square"),
+              "strokeLineJoin": ("miter", "round", "bevel"),
+          }
+          attribute = re.compile(r'android:(fillType|strokeLineCap|strokeLineJoin)\s*=\s*"([^"]*)"')
+          reference = re.compile(r"@(drawable|mipmap|color|string|style|xml|layout|dimen|array|bool|integer|plurals|raw|font|anim|animator|menu|navigation)/([A-Za-z0-9_.]+)")
+
+          errors = []
+          fixed = []
+          xml_files = []
+          for res_dir in sorted((root / "app" / "src").glob("*/res")):
+              xml_files.extend(sorted(res_dir.rglob("*.xml")))
+          manifests = sorted((root / "app" / "src").glob("*/AndroidManifest.xml"))
+
+          for xml_file in xml_files:
+              relative = xml_file.relative_to(root).as_posix()
+              original = xml_file.read_bytes().decode("utf-8")
+
+              def normalise(match, relative=relative):
+                  name, value = match.group(1), match.group(2)
+                  allowed = enums[name]
+                  if value in allowed:
+                      return match.group(0)
+                  canonical = next((item for item in allowed if item.lower() == value.strip().lower()), None)
+                  if canonical is None:
+                      errors.append("%s: android:%s='%s' must be one of %s" % (relative, name, value, ", ".join(allowed)))
+                      return match.group(0)
+                  fixed.append("%s: android:%s='%s' -> '%s'" % (relative, name, value, canonical))
+                  return 'android:%s="%s"' % (name, canonical)
+
+              updated = attribute.sub(normalise, original)
+              if updated != original:
+                  xml_file.write_bytes(updated.encode("utf-8"))
+
+          defined = set()
+          used = {}
+          for xml_file in xml_files + manifests:
+              relative = xml_file.relative_to(root).as_posix()
+              try:
+                  tree = ET.parse(xml_file).getroot()
+              except ET.ParseError as error:
+                  errors.append("%s: malformed XML: %s" % (relative, error))
+                  continue
+              folder = xml_file.parent.name.split("-")[0]
+              if xml_file.name != "AndroidManifest.xml":
+                  if folder == "values":
+                      seen = set()
+                      for element in tree:
+                          kind = element.get("type") if element.tag == "item" and element.get("type") else element.tag
+                          if kind in ("string-array", "integer-array"):
+                              kind = "array"
+                          name = element.get("name")
+                          if kind == "declare-styleable" or not name:
+                              continue
+                          key = (kind, name, element.get("product"))
+                          if key in seen:
+                              errors.append("%s: duplicate %s resource '%s'" % (relative, kind, name))
+                          seen.add(key)
+                          defined.add((kind, name))
+                  else:
+                      defined.add((folder, xml_file.stem))
+              for element in tree.iter():
+                  values = list(element.attrib.values())
+                  if element.tag != "string":
+                      values.append((element.text or "").strip())
+                  for value in values:
+                      for match in reference.finditer(value):
+                          used.setdefault((match.group(1), match.group(2)), set()).add(relative)
+
+          for (kind, name), files in sorted(used.items()):
+              if (kind, name) not in defined:
+                  print("::warning title=Unresolved resource reference::@%s/%s in %s is not defined by this project (fine only if a library provides it)" % (kind, name, ", ".join(sorted(files))))
+          for message in fixed:
+              print("::warning title=Android resource corrected for AAPT2::" + message)
+          for message in errors:
+              print("::error title=Invalid Android resource::" + message)
+          print("Resource preflight: %d resource XML files, %d resources, %d auto-corrected, %d errors" % (len(xml_files), len(defined), len(fixed), len(errors)))
+          if errors:
+              sys.exit(1)
+          PY
+
       - name: Validate source and AndroidX API contracts (including Macrobenchmark 1.5)
         working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
