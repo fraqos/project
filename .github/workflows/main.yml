@@ -390,7 +390,9 @@ jobs:
           grep -Fq 'org.jetbrains.kotlin:kotlin-gradle-plugin:${requested.version}' settings.gradle.kts
           grep -Fq 'id("org.jetbrains.kotlin.android") version "2.4.21"' build.gradle.kts
           grep -Fq 'includeGroup("com.android.tools.build")' settings.gradle.kts
-          echo 'Confirmed Google Maven content filter includes com.android.tools.build (AAPT2).'
+          grep -Fq 'includeGroup("com.android.tools.lint")' settings.gradle.kts
+          grep -Fq 'includeGroupByRegex("com\\.android\\.tools(\\..*)?")' settings.gradle.kts
+          echo 'Confirmed Google Maven content filter includes AAPT2, Android Lint and the Android Tools runtime graph.'
 
       - name: Validate Gradle project configuration
         working-directory: ${{ steps.project.outputs.dir }}
