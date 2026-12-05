@@ -346,6 +346,17 @@ jobs:
 
           defined = set()
           used = {}
+          # Register every file-backed Android resource as well as XML resources.
+          # Without this pass, valid binary resources such as Inter .otf fonts are
+          # incorrectly reported as unresolved because the scan above lists XML only.
+          for res_dir in sorted((root / "app" / "src").glob("*/res")):
+              for res_file in sorted(path for path in res_dir.rglob("*") if path.is_file()):
+                  folder = res_file.parent.name.split("-")[0]
+                  if folder == "values":
+                      continue
+                  resource_name = res_file.name[:-6] if res_file.name.endswith(".9.png") else res_file.stem
+                  defined.add((folder, resource_name))
+
           for xml_file in xml_files + manifests:
               relative = xml_file.relative_to(root).as_posix()
               try:
@@ -524,6 +535,8 @@ jobs:
 
           grep -Fq 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.5.1-bin.zip' gradle/wrapper/gradle-wrapper.properties
           grep -Fq "distributionSha256Sum=$EXPECTED_GRADLE_SHA256" gradle/wrapper/gradle-wrapper.properties
+          grep -Fxq 'retries=3' gradle/wrapper/gradle-wrapper.properties
+          grep -Fxq 'retryBackOffMs=1000' gradle/wrapper/gradle-wrapper.properties
           test -x ./gradlew
           test "$(sha256sum gradle/wrapper/gradle-wrapper.jar | awk '{print $1}')" = "$EXPECTED_WRAPPER_JAR_SHA256"
           bash scripts/gradle-retry.sh ./gradlew --no-daemon --version
@@ -547,8 +560,11 @@ jobs:
           test "$(grep -Fc 'MavenCentralAsiaMirror' settings.gradle.kts)" -eq 2
           test -s scripts/gradle-retry.sh
           grep -Fq 'Too Many Requests' scripts/gradle-retry.sh
+          grep -Fxq 'retries=3' gradle/wrapper/gradle-wrapper.properties
+          grep -Fxq 'retryBackOffMs=1000' gradle/wrapper/gradle-wrapper.properties
           echo 'Confirmed Android Tools Google Maven filter and Asia-Pacific Maven Central mirror are configured.'
-          echo 'Confirmed Gradle retries only explicit HTTP 429 failures; all other failures remain fatal.'
+          echo 'Confirmed Gradle Wrapper retries transient distribution downloads up to three times.'
+          echo 'Confirmed Gradle task retries are limited to explicit HTTP 429 responses; other failures remain fatal.'
 
       - name: Validate Gradle project configuration
         working-directory: ${{ steps.project.outputs.dir }}
