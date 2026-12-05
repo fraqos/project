@@ -209,6 +209,59 @@ jobs:
               details = ""
               if malformed_archives:
                   details = " Invalid ZIP file(s): " + ", ".join(malformed_archives) + "."
+
+              def describe_zip(path):
+                  relative_name = path.relative_to(workspace).as_posix()
+                  size = path.stat().st_size
+                  try:
+                      with zipfile.ZipFile(path) as zf:
+                          members = [item.filename for item in zf.infolist() if not item.is_dir()]
+                  except (zipfile.BadZipFile, OSError) as error:
+                      return [f"{relative_name} ({size} bytes): unreadable ({error}); the upload was probably incomplete."]
+                  posix = [member.replace("\\", "/") for member in members]
+                  lines = [f"{relative_name} ({size} bytes, {len(members)} files)"]
+                  ignored = [part for part in path.relative_to(workspace).parts[:-1] if part in ignored_scan_dirs]
+                  if ignored:
+                      lines.append(f"    ignored: it sits in the folder '{ignored[0]}'; move it to the repository root.")
+                  if any("\\" in member for member in members):
+                      lines.append("    entry names use backslashes; re-create the ZIP so it stores forward slashes.")
+                  inner = [member for member in posix if member.lower().endswith(".zip")]
+                  if inner:
+                      lines.append(f"    it contains another ZIP ({inner[0]}); commit the inner ZIP instead of a ZIP of a ZIP.")
+                  settings = [PurePosixPath(member) for member in posix if PurePosixPath(member).name in ("settings.gradle.kts", "settings.gradle")]
+                  if not settings:
+                      lines.append("    no settings.gradle(.kts) inside; the ZIP must contain the Android project itself.")
+                  for found in settings[:2]:
+                      prefix = "" if str(found.parent) == "." else found.parent.as_posix() + "/"
+                      for needed in (("app/build.gradle.kts", "app/build.gradle"), ("app/src/main/AndroidManifest.xml",)):
+                          if not any(prefix + option in posix for option in needed):
+                              lines.append(f"    {found.as_posix()} found, but {prefix}{needed[0]} is missing next to it.")
+                  lines.append("    first entries: " + ", ".join(members[:6]))
+                  return lines
+
+              try:
+                  print("--- Repository inventory: what this run actually checked out ---")
+                  print(f"Event: {os.environ.get('GITHUB_EVENT_NAME', '?')}; ref: {os.environ.get('GITHUB_REF_NAME', '?')}; commit: {os.environ.get('GITHUB_SHA', '?')}")
+                  top_level = sorted(entry.name + ("/" if entry.is_dir() else "") for entry in workspace.iterdir() if entry.name != ".git")
+                  print("Top-level entries: " + (", ".join(top_level) if top_level else "(none)"))
+                  zips = [path for path in sorted(workspace.rglob("*.zip")) if path.is_file() and not path.is_symlink() and ".git" not in path.relative_to(workspace).parts]
+                  if not zips:
+                      print("ZIP files: none. This checkout contains no *.zip file at all (a Release attachment is not part of the checkout).")
+                  for path in zips:
+                      print("ZIP: " + "\n".join(describe_zip(path)))
+                  nested = sorted({
+                      path.parent.relative_to(workspace).as_posix()
+                      for path in workspace.rglob("settings.gradle*")
+                      if path.name in ("settings.gradle", "settings.gradle.kts")
+                      and not any(part in ignored_scan_dirs for part in path.relative_to(workspace).parts[:-1])
+                      and is_android_root(path.parent)
+                  })
+                  if nested:
+                      print("Android project folder(s) below the repository root: " + ", ".join(nested) + ". Only a project at the root is auto-detected; move its contents to the root or commit the project as one ZIP.")
+                  print("Reminder: every push to main/master starts a run, and Re-run reuses the same commit. Commit the ZIP first, then start a new run (push a new commit or use Run workflow).")
+              except Exception as error:
+                  print(f"(repository inventory unavailable: {error})")
+              print("::error title=DHYRA project not found::No valid project ZIP or root Gradle project in this checkout. See the repository inventory above.")
               sys.exit(
                   "ERROR: No Android Gradle project was found at repository root or in a ZIP. "
                   "Commit exactly one DHYRA project ZIP (not just a GitHub Release attachment) into the repository."
